@@ -1,0 +1,6 @@
+name: AntiCheatLag
+version: 1.0
+main: com.yourname.anticheatlag.AntiCheatLag
+api-version: 1.17
+author: GeminiCLI
+description: Plugin gây lag cực độ cho những ai dùng cheat.
