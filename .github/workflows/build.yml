@@ -23,8 +23,11 @@ jobs:
           name: AntiCheatLag-jar
           path: target/*.jar
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v1.1.0
+          target_commitish: master
+          name: AntiCheatLag v1.1.0
           files: target/*.jar
           generate_release_notes: true
