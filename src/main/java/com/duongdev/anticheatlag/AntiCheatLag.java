@@ -1,96 +1,123 @@
 package com.duongdev.anticheatlag;
 
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
+import org.bukkit.ChatColor;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitRunnable;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.Random;
 
-public class AntiCheatLag extends JavaPlugin implements Listener {
-
-    private final Map<UUID, Location> lastSafeLocation = new HashMap<>();
-    private final Map<UUID, Integer> cheatViolations = new HashMap<>();
-    private final Random random = new Random();
+public final class AntiCheatLag extends JavaPlugin implements Listener {
+    private final Map<UUID, Sample> samples = new HashMap<>();
 
     @Override
     public void onEnable() {
-        Bukkit.getPluginManager().registerEvents(this, this);
-        getLogger().info("AntiCheatLag đã kích hoạt! Sẵn sàng gây lag cho cheater.");
-        
-        // Task dọn dẹp bộ nhớ mỗi 5 phút
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                lastSafeLocation.clear();
-            }
-        }.runTaskTimer(this, 6000, 6000);
+        saveDefaultConfig();
+        getServer().getPluginManager().registerEvents(this, this);
+        getLogger().info("AntiCheatLag 1.1.0 enabled (detection-only mode).");
     }
 
-    @EventHandler
+    @Override
+    public void onDisable() {
+        samples.clear();
+    }
+
+    @EventHandler(ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
         Player player = event.getPlayer();
-        if (player.hasPermission("anticheatlag.bypass") || player.getAllowFlight()) return;
+        if (player.hasPermission("anticheatlag.bypass") || player.getAllowFlight()
+                || player.isFlying() || player.isInsideVehicle() || player.isGliding()
+                || event.getTo() == null || event.getFrom().getWorld() != event.getTo().getWorld()) return;
 
-        Location from = event.getFrom();
-        Location to = event.getTo();
-        if (to == null) return;
+        double dx = event.getTo().getX() - event.getFrom().getX();
+        double dz = event.getTo().getZ() - event.getFrom().getZ();
+        double step = Math.hypot(dx, dz);
+        if (step > 8.0) return;
 
-        double distance = from.distance(to);
-        
-        // Kiểm tra di chuyển bất thường (Speed hack hoặc Fly)
-        // Lưu ý: Đây là kiểm tra cơ bản, có thể tinh chỉnh thêm
-        if (distance > 0.8 && !player.isFlying()) {
-            UUID uuid = player.getUniqueId();
-            int violations = cheatViolations.getOrDefault(uuid, 0) + 1;
-            cheatViolations.put(uuid, violations);
+        UUID id = player.getUniqueId();
+        long now = System.currentTimeMillis();
+        long windowMs = Math.max(250L, getConfig().getLong("settings.window-ms", 1000L));
+        Sample sample = samples.computeIfAbsent(id, ignored -> new Sample(now));
+        sample.distance += step;
 
-            if (violations > 5) {
-                // Gây lag bằng Rubberbanding (Teleport ngược lại)
-                if (random.nextInt(10) < 7) { // 70% tỉ lệ bị kéo lại
-                    event.setTo(from);
-                    player.sendMessage("§cMáy chủ đang gặp sự cố kết nối... (Fake Lag)");
-                }
+        if (now - sample.startedAt >= windowMs) {
+            double perSecond = sample.distance * 1000.0 / Math.max(1L, now - sample.startedAt);
+            double max = getConfig().getDouble("settings.max-horizontal-distance-per-second", 12.0);
+            if (perSecond > max) sample.suspiciousWindows++;
+            else sample.suspiciousWindows = Math.max(0, sample.suspiciousWindows - 1);
+
+            int required = Math.max(1, getConfig().getInt("settings.consecutive-windows-to-alert", 2));
+            if (sample.suspiciousWindows >= required
+                    && now - sample.lastAlertAt >= getConfig().getLong("settings.alert-cooldown-ms", 10000L)) {
+                alert(player, perSecond);
+                sample.lastAlertAt = now;
+                sample.suspiciousWindows = 0;
             }
-        } else {
-            // Lưu vị trí an toàn nếu di chuyển bình thường
-            lastSafeLocation.put(player.getUniqueId(), from);
-            // Giảm dần violation nếu di chuyển bình thường
-            if (random.nextInt(100) < 5) {
-                cheatViolations.put(player.getUniqueId(), Math.max(0, cheatViolations.getOrDefault(player.getUniqueId(), 0) - 1));
-            }
+            sample.startedAt = now;
+            sample.distance = 0.0;
         }
     }
 
     @EventHandler
-    public void onInteract(PlayerInteractEvent event) {
-        Player player = event.getPlayer();
-        if (cheatViolations.getOrDefault(player.getUniqueId(), 0) > 10) {
-            // 50% tỉ lệ hủy hành động tương tác để tạo cảm giác lag click
-            if (random.nextBoolean()) {
-                event.setCancelled(true);
-            }
-        }
+    public void onQuit(PlayerQuitEvent event) {
+        samples.remove(event.getPlayer().getUniqueId());
     }
 
-    @EventHandler
-    public void onBlockBreak(BlockBreakEvent event) {
-        Player player = event.getPlayer();
-        if (cheatViolations.getOrDefault(player.getUniqueId(), 0) > 10) {
-            // Hủy việc phá block (Ghost blocks)
-            if (random.nextInt(10) < 4) {
-                event.setCancelled(true);
-                player.sendMessage("§7Block này có vẻ cứng hơn bình thường...");
-            }
+    private void alert(Player player, double distance) {
+        String prefix = getConfig().getString("settings.alert-prefix", "&8[&cAntiCheatLag&8] ");
+        String body = getConfig().getString("messages.alert", "&e{player} unusual movement: {distance}")
+                .replace("{player}", player.getName())
+                .replace("{distance}", String.format(java.util.Locale.US, "%.2f", distance));
+        String message = ChatColor.translateAlternateColorCodes('&', prefix + body);
+        for (Player staff : Bukkit.getOnlinePlayers()) {
+            if (staff.hasPermission("anticheatlag.notify")) staff.sendMessage(message);
         }
+        getLogger().warning(ChatColor.stripColor(message));
+    }
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (!sender.hasPermission("anticheatlag.admin")) {
+            sender.sendMessage(ChatColor.RED + "You do not have permission.");
+            return true;
+        }
+        if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
+            sender.sendMessage(ChatColor.GOLD + "/aclag reload");
+            sender.sendMessage(ChatColor.GOLD + "/aclag info <player>");
+            return true;
+        }
+        if (args[0].equalsIgnoreCase("reload")) {
+            reloadConfig();
+            sender.sendMessage(ChatColor.GREEN + "AntiCheatLag configuration reloaded.");
+            return true;
+        }
+        if (args[0].equalsIgnoreCase("info") && args.length > 1) {
+            Player target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) sender.sendMessage(ChatColor.RED + "Player is not online.");
+            else {
+                Sample sample = samples.get(target.getUniqueId());
+                sender.sendMessage(ChatColor.YELLOW + target.getName() + ": "
+                        + (sample == null ? "no movement sample" : String.format(java.util.Locale.US, "%.2f blocks in current window", sample.distance)));
+            }
+            return true;
+        }
+        sender.sendMessage(ChatColor.RED + "Usage: /aclag <reload|info <player>>");
+        return true;
+    }
+
+    private static final class Sample {
+        private long startedAt;
+        private double distance;
+        private int suspiciousWindows;
+        private long lastAlertAt;
+        private Sample(long startedAt) { this.startedAt = startedAt; }
     }
 }
