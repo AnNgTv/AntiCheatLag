@@ -1,0 +1,8 @@
+settings:
+  window-ms: 1000
+  max-horizontal-distance-per-second: 12.0
+  consecutive-windows-to-alert: 2
+  alert-cooldown-ms: 10000
+  alert-prefix: "&8[&cAntiCheatLag&8] &r"
+messages:
+  alert: "&e{player} &7has unusual movement (&c{distance} blocks/s&7)."
